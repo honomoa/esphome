@@ -145,4 +145,105 @@ TEST_F(HitachiSwingTest, RestoredVerticalSwingSeedsTheTrackedState) {
   EXPECT_EQ(this->frame_byte_(HITACHI_AC344_BUTTON_BYTE), HITACHI_AC344_BUTTON_POWER);
 }
 
+TEST_F(HitachiSwingTest, MildewProofIsOnUnlessTurnedOff) {
+  const uint8_t mask = 1 << HITACHI_AC344_MILDEWPROOF_OFFSET;
+  this->button_after_swing_(climate::CLIMATE_SWING_OFF);
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_MILDEWPROOF_BYTE) & mask, mask);
+
+  this->climate_.set_initial_mildew_proof(false);
+  this->button_after_swing_(climate::CLIMATE_SWING_OFF);
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_MILDEWPROOF_BYTE) & mask, 0);
+}
+
+TEST_F(HitachiSwingTest, VanesPointAtTheHorizontalPositionWhileNotSwinging) {
+  this->climate_.set_horizontal_position(HITACHI_AC344_SWINGH_RIGHT);
+  const struct {
+    climate::ClimateSwingMode swing_mode;
+    uint8_t position;
+  } cases[] = {
+      {climate::CLIMATE_SWING_OFF, HITACHI_AC344_SWINGH_RIGHT},
+      {climate::CLIMATE_SWING_HORIZONTAL, HITACHI_AC344_SWINGH_AUTO},
+      {climate::CLIMATE_SWING_VERTICAL, HITACHI_AC344_SWINGH_RIGHT},
+      {climate::CLIMATE_SWING_BOTH, HITACHI_AC344_SWINGH_AUTO},
+      {climate::CLIMATE_SWING_OFF, HITACHI_AC344_SWINGH_RIGHT},
+  };
+  for (const auto &test : cases) {
+    this->button_after_swing_(test.swing_mode);
+    EXPECT_EQ(this->frame_byte_(HITACHI_AC344_SWINGH_BYTE) & 0x07, test.position);
+  }
+}
+
+TEST_F(HitachiSwingTest, PositionFromTheRemoteIsKept) {
+  std::array<uint8_t, HITACHI_AC344_STATE_LENGTH> frame{};
+  frame[HITACHI_AC344_POWER_BYTE] = HITACHI_AC344_POWER_ON;
+  frame[HITACHI_AC344_MODE_BYTE] = HITACHI_AC344_MODE_COOL | (HITACHI_AC344_FAN_AUTO << 4);
+  frame[HITACHI_AC344_TEMP_BYTE] = 24 << HITACHI_AC344_TEMP_OFFSET;
+  frame[HITACHI_AC344_SWINGH_BYTE] = HITACHI_AC344_SWINGH_LEFT_MAX;
+  this->receive_(frame);
+  // Swinging carries no position, so the last one stays
+  frame[HITACHI_AC344_SWINGH_BYTE] = HITACHI_AC344_SWINGH_AUTO;
+  this->receive_(frame);
+  EXPECT_EQ(this->climate_.swing_mode, climate::CLIMATE_SWING_HORIZONTAL);
+  this->button_after_swing_(climate::CLIMATE_SWING_OFF);
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_SWINGH_BYTE) & 0x07, HITACHI_AC344_SWINGH_LEFT_MAX);
+}
+
+class HitachiPresetTest : public HitachiSwingTest {
+ protected:
+  void SetUp() override {
+    HitachiSwingTest::SetUp();
+    static constexpr HitachiPreset PRESETS[] = {
+        {.name = "Heat",
+         .temperature = 26,
+         .mode = climate::CLIMATE_MODE_HEAT,
+         .fan_mode = climate::CLIMATE_FAN_HIGH,
+         .swing_mode = climate::CLIMATE_SWING_VERTICAL},
+        {.name = "Fan_only", .mode = climate::CLIMATE_MODE_FAN_ONLY, .fan_mode = climate::CLIMATE_FAN_LOW},
+        {.name = "Left", .swing_h = HITACHI_AC344_SWINGH_LEFT},
+    };
+    this->climate_.set_supported_custom_presets({"Heat", "Fan_only", "Left"});
+    this->climate_.set_preset_config(PRESETS, 3);
+  }
+
+  void select_(const char *preset) { this->climate_.make_call().set_preset(preset).perform(); }
+};
+
+TEST_F(HitachiPresetTest, ModePresetSetsEverythingInOneFrame) {
+  this->select_("Heat");
+  EXPECT_EQ(this->climate_.mode, climate::CLIMATE_MODE_HEAT);
+  EXPECT_EQ(this->climate_.target_temperature, 26);
+  EXPECT_EQ(this->climate_.fan_mode, climate::CLIMATE_FAN_HIGH);
+  EXPECT_EQ(this->climate_.swing_mode, climate::CLIMATE_SWING_VERTICAL);
+  EXPECT_FALSE(this->climate_.has_custom_preset());
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_POWER_BYTE), HITACHI_AC344_POWER_ON);
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_MODE_BYTE), HITACHI_AC344_MODE_HEAT | (HITACHI_AC344_FAN_HIGH << 4));
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_TEMP_BYTE) >> HITACHI_AC344_TEMP_OFFSET, 26);
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_BUTTON_BYTE), HITACHI_AC344_BUTTON_SWINGV);
+}
+
+TEST_F(HitachiPresetTest, PresetWithoutTemperatureKeepsIt) {
+  this->select_("Fan_only");
+  EXPECT_EQ(this->climate_.mode, climate::CLIMATE_MODE_FAN_ONLY);
+  EXPECT_EQ(this->climate_.target_temperature, 24);
+}
+
+TEST_F(HitachiPresetTest, SettingsInTheSameCallWinOverThePreset) {
+  this->climate_.make_call().set_preset("Heat").set_target_temperature(20).perform();
+  EXPECT_EQ(this->climate_.mode, climate::CLIMATE_MODE_HEAT);
+  EXPECT_EQ(this->climate_.target_temperature, 20);
+}
+
+TEST_F(HitachiPresetTest, PositionPresetStopsOnlyTheHorizontalSwingAndStays) {
+  this->button_after_swing_(climate::CLIMATE_SWING_BOTH);
+  this->select_("Left");
+  EXPECT_EQ(this->climate_.mode, climate::CLIMATE_MODE_COOL);
+  EXPECT_EQ(this->climate_.swing_mode, climate::CLIMATE_SWING_VERTICAL);
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_SWINGH_BYTE) & 0x07, HITACHI_AC344_SWINGH_LEFT);
+  // The vertical swing goes on, so its toggle must not be pressed
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_BUTTON_BYTE), HITACHI_AC344_BUTTON_POWER);
+
+  this->climate_.make_call().set_target_temperature(22).perform();
+  EXPECT_EQ(this->frame_byte_(HITACHI_AC344_SWINGH_BYTE) & 0x07, HITACHI_AC344_SWINGH_LEFT);
+}
+
 }  // namespace esphome::hitachi_ac344::testing

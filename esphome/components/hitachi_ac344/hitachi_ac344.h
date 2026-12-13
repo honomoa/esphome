@@ -78,6 +78,16 @@ const uint16_t HITACHI_AC344_BITS = HITACHI_AC344_STATE_LENGTH * 8;
 #define GETBIT8(a, b) ((a) & ((uint8_t) 1 << (b)))
 #define GETBITS8(data, offset, size) (((data) & (((uint8_t) UINT8_MAX >> (8 - (size))) << (offset))) >> (offset))
 
+/// A custom preset. With swing_h set it only points the horizontal vanes there; otherwise it sets all other fields.
+struct HitachiPreset {
+  const char *name;
+  uint8_t swing_h{0};
+  uint8_t temperature{0};  // 0 keeps the target temperature
+  climate::ClimateMode mode{climate::CLIMATE_MODE_OFF};
+  climate::ClimateFanMode fan_mode{climate::CLIMATE_FAN_AUTO};
+  climate::ClimateSwingMode swing_mode{climate::CLIMATE_SWING_OFF};
+};
+
 class HitachiClimate final : public climate_ir::ClimateIR {
  public:
   HitachiClimate()
@@ -85,10 +95,20 @@ class HitachiClimate final : public climate_ir::ClimateIR {
                               {climate::CLIMATE_FAN_AUTO, climate::CLIMATE_FAN_QUIET, climate::CLIMATE_FAN_LOW,
                                climate::CLIMATE_FAN_MEDIUM, climate::CLIMATE_FAN_HIGH},
                               {climate::CLIMATE_SWING_OFF, climate::CLIMATE_SWING_VERTICAL,
-                               climate::CLIMATE_SWING_HORIZONTAL, climate::CLIMATE_SWING_BOTH}) {}
+                               climate::CLIMATE_SWING_HORIZONTAL, climate::CLIMATE_SWING_BOTH},
+                              {climate::CLIMATE_PRESET_NONE}) {}
+  /// Where the horizontal vanes point while they do not swing, one of HITACHI_AC344_SWINGH_*
+  void set_horizontal_position(uint8_t position) { this->horizontal_position_ = position; }
+  /// The table is in PROGMEM and has an entry for every supported custom preset
+  void set_preset_config(const HitachiPreset *presets, uint8_t count) {
+    this->preset_config_ = presets;
+    this->preset_count_ = count;
+  }
   bool get_mildew_proof() const;
   /// Mildew proof keeps the fan running after power off to dry the unit
   void set_mildew_proof(bool on);
+  /// Set mildew proof for the next frame without sending one
+  void set_initial_mildew_proof(bool on);
 #ifdef USE_SWITCH
   SUB_SWITCH(mildew_proof)
 #endif
@@ -99,8 +119,13 @@ class HitachiClimate final : public climate_ir::ClimateIR {
   uint8_t remote_state_[HITACHI_AC344_STATE_LENGTH]{0x01, 0x10, 0x00, 0x40, 0x00, 0xFF, 0x00, 0xCC, 0x00, 0x00, 0x00,
                                                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
-                                                    0x80, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+                                                    0x80, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
   uint8_t previous_temp_{27};
+  uint8_t horizontal_position_{HITACHI_AC344_SWINGH_MIDDLE};
+  uint8_t preset_count_{0};
+  const HitachiPreset *preset_config_{nullptr};
+  void control(const climate::ClimateCall &call) override;
+  void apply_preset_(StringRef name);
   // Transmit via IR the state of this climate controller.
   void transmit_state() override;
   // The frame with the button byte the remote sends for this change

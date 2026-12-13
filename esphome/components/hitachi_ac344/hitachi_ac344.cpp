@@ -153,9 +153,13 @@ bool HitachiClimate::get_mildew_proof() const {
   return GETBIT8(this->remote_state_[HITACHI_AC344_MILDEWPROOF_BYTE], HITACHI_AC344_MILDEWPROOF_OFFSET);
 }
 
+void HitachiClimate::set_initial_mildew_proof(bool on) {
+  assign_bits(this->remote_state_[HITACHI_AC344_MILDEWPROOF_BYTE], 1 << HITACHI_AC344_MILDEWPROOF_OFFSET, on);
+}
+
 void HitachiClimate::set_mildew_proof(bool on) {
   // A repeated write resends the frame, so a missed burst can be retried
-  assign_bits(this->remote_state_[HITACHI_AC344_MILDEWPROOF_BYTE], 1 << HITACHI_AC344_MILDEWPROOF_OFFSET, on);
+  this->set_initial_mildew_proof(on);
   this->transmit_state_(HITACHI_AC344_BUTTON_MILDEWPROOF);
   this->publish_mildew_proof_();
 }
@@ -176,11 +180,39 @@ void HitachiClimate::setup() {
 #ifdef USE_SWITCH
   if (this->mildew_proof_switch_ != nullptr) {
     if (auto initial = this->mildew_proof_switch_->get_initial_write_state())
-      assign_bits(this->remote_state_[HITACHI_AC344_MILDEWPROOF_BYTE], 1 << HITACHI_AC344_MILDEWPROOF_OFFSET, *initial);
+      this->set_initial_mildew_proof(*initial);
   }
 #endif
   this->setup_(restore);
   this->publish_mildew_proof_();
+}
+
+void HitachiClimate::control(const climate::ClimateCall &call) {
+  // A preset is applied once and not kept as the active one, so selecting it again sends it again
+  if (call.has_custom_preset())
+    this->apply_preset_(call.get_custom_preset());
+  climate_ir::ClimateIR::control(call);
+}
+
+void HitachiClimate::apply_preset_(StringRef name) {
+  for (uint8_t i = 0; i < this->preset_count_; i++) {
+    const auto &preset = progmem_load(&this->preset_config_[i]);
+    if (name != preset.name)
+      continue;
+    if (preset.swing_h != HITACHI_AC344_SWINGH_AUTO) {
+      this->horizontal_position_ = preset.swing_h;
+      // Stop only the horizontal swing
+      this->swing_mode =
+          swing_vertical(this->swing_mode) ? climate::CLIMATE_SWING_VERTICAL : climate::CLIMATE_SWING_OFF;
+      return;
+    }
+    this->mode = preset.mode;
+    this->fan_mode = preset.fan_mode;
+    this->swing_mode = preset.swing_mode;
+    if (preset.temperature != 0)
+      this->target_temperature = preset.temperature;
+    return;
+  }
 }
 
 void HitachiClimate::transmit_state() { this->transmit_state_(HITACHI_AC344_BUTTON_POWER); }
@@ -201,7 +233,7 @@ void HitachiClimate::transmit_state_(uint8_t button) {
   const bool swing_v = swing_vertical(this->swing_mode);
   const bool swing_h =
       this->swing_mode == climate::CLIMATE_SWING_HORIZONTAL || this->swing_mode == climate::CLIMATE_SWING_BOTH;
-  set_swing_h_(swing_h ? HITACHI_AC344_SWINGH_AUTO : HITACHI_AC344_SWINGH_MIDDLE);
+  set_swing_h_(swing_h ? HITACHI_AC344_SWINGH_AUTO : this->horizontal_position_);
   // The unit ignores the swing bit and toggles on the swing button, so only a vertical swing change presses it;
   // everything else sends the given button
   set_button_(swing_v != get_swing_v_() ? HITACHI_AC344_BUTTON_SWINGV : button);
@@ -276,6 +308,9 @@ bool HitachiClimate::parse_swing_(const uint8_t remote_state[]) {
 
   if (swing_modeh != HITACHI_AC344_SWINGH_AUTO) {
     this->swing_mode = swing_v ? climate::CLIMATE_SWING_VERTICAL : climate::CLIMATE_SWING_OFF;
+    // Keep the position set on the remote for the frames sent from here
+    if (swing_modeh <= HITACHI_AC344_SWINGH_LEFT_MAX)
+      this->horizontal_position_ = swing_modeh;
   } else {
     this->swing_mode = swing_v ? climate::CLIMATE_SWING_BOTH : climate::CLIMATE_SWING_HORIZONTAL;
   }

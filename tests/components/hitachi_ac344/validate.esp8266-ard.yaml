@@ -1,0 +1,21 @@
+packages:
+  remote_transmitter: !include ../../test_build_components/common/remote_transmitter/esp8266-ard.yaml
+
+climate:
+  - platform: hitachi_ac344
+    name: Hitachi Climate
+    transmitter_id: xmitr
+    supports_heat: false
+    horizontal_position: right_max
+    mildewproof: false
+    custom_cool:
+      temperature: 26°C
+      swing: both
+      fan_mode: quiet
+    custom_dry:
+      temperature: 27
+      swing: "off"
+      fan_mode: auto
+    custom_fan_only:
+      swing: "off"
+      fan_mode: high
