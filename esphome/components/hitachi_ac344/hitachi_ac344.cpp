@@ -356,7 +356,13 @@ bool HitachiClimate::on_receive(remote_base::RemoteReceiveData data) {
   // parse swingv
   this->parse_swing_(recv_state);
   // Copy first so an on_state automation transmits from the received frame
+  const bool mildew_proof = this->get_mildew_proof();
   memcpy(remote_state_, recv_state, HITACHI_AC344_STATE_LENGTH);
+  // Without the switch nothing shows that the remote turned mildew proof off, so the configured setting stays
+#ifdef USE_SWITCH
+  if (this->mildew_proof_switch_ == nullptr)
+#endif
+    this->set_initial_mildew_proof(mildew_proof);
   this->publish_state();
   this->publish_mildew_proof_();
 

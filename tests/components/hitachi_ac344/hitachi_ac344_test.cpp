@@ -188,6 +188,37 @@ TEST_F(HitachiSwingTest, PositionFromTheRemoteIsKept) {
   EXPECT_EQ(this->frame_byte_(HITACHI_AC344_SWINGH_BYTE) & 0x07, HITACHI_AC344_SWINGH_LEFT_MAX);
 }
 
+class MildewProofSwitch : public switch_::Switch {
+ protected:
+  void write_state(bool state) override {}
+};
+
+TEST_F(HitachiSwingTest, RemoteChangesMildewProofOnlyWithTheSwitch) {
+  // A cooling frame from the remote with mildew proof off
+  std::array<uint8_t, HITACHI_AC344_STATE_LENGTH> frame{};
+  frame[HITACHI_AC344_POWER_BYTE] = HITACHI_AC344_POWER_ON;
+  frame[HITACHI_AC344_MODE_BYTE] = HITACHI_AC344_MODE_COOL | (HITACHI_AC344_FAN_AUTO << 4);
+  frame[HITACHI_AC344_TEMP_BYTE] = 24 << HITACHI_AC344_TEMP_OFFSET;
+  frame[HITACHI_AC344_SWINGH_BYTE] = HITACHI_AC344_SWINGH_MIDDLE;
+  this->receive_(frame);
+  EXPECT_TRUE(this->climate_.get_mildew_proof());
+
+  MildewProofSwitch mildew_proof;
+  mildew_proof.publish_state(true);
+  this->climate_.set_mildew_proof_switch(&mildew_proof);
+  this->receive_(frame);
+  EXPECT_FALSE(this->climate_.get_mildew_proof());
+  EXPECT_FALSE(mildew_proof.state);
+}
+
+TEST_F(HitachiSwingTest, SwitchRestoreModeDecidesMildewProofAtBoot) {
+  MildewProofSwitch mildew_proof;
+  mildew_proof.set_restore_mode(switch_::SWITCH_ALWAYS_OFF);
+  this->climate_.set_mildew_proof_switch(&mildew_proof);
+  this->climate_.setup();
+  EXPECT_FALSE(this->climate_.get_mildew_proof());
+}
+
 class HitachiPresetTest : public HitachiSwingTest {
  protected:
   void SetUp() override {
